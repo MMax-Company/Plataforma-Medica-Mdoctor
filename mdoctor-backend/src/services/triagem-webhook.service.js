@@ -12,7 +12,7 @@ const {
 } = require('../store/atendimentos.store');
 const { getRememberedWebhookResult, rememberWebhookResult } = require('../store/webhook-idempotency.store');
 const { getSessionByPhone, clearJourneyMarkers } = require('../store/whatsapp-sessions.store');
-const { findUnlinkedNativePaymentByEmail, linkPaymentToAppointment } = require('../store/payments.store');
+const { findUnlinkedNativePaymentByEmail, linkPaymentToAppointment, linkCheckoutPaymentToAppointment } = require('../store/payments.store');
 const { PAYMENT_AMOUNT_CENTS } = require('./typebot-payment.constants');
 const {
   buildClinicalNarrative,
@@ -419,6 +419,21 @@ async function processTriagemWebhook({ body = {}, correlationId, idempotencyKey,
   // caminho awaiting_prescription_upload -> waiting (upload da receita anterior).
   // Não é mais chamado aqui para não duplicar nem depender de o atendimento já
   // nascer em waiting.
+
+  if (sessionPayment && atendimento?.id) {
+    await linkCheckoutPaymentToAppointment({
+      checkoutSessionId: sessionPayment.checkout_session_id,
+      appointmentId: atendimento.id,
+      patientId: patient?.id,
+      amountCents: sessionPayment.amount_cents,
+      currency: sessionPayment.currency
+    }).catch((error) => {
+      logger.warn('checkout_payment_link_failed', {
+        atendimentoId: atendimento.id,
+        error: error.message
+      });
+    });
+  }
 
   if (nativePayment?.paymentRowId && atendimento?.id) {
     // Fecha o vínculo também na tabela payments (candidato payments.external_id
