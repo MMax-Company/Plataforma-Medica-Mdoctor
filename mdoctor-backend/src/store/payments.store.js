@@ -136,7 +136,41 @@ async function linkPaymentToAppointment(paymentId, appointmentId, patientId = nu
   return data || null;
 }
 
+// Checkout confirmado pelo backend: nunca inferir o vínculo por telefone ou e-mail.
+async function linkCheckoutPaymentToAppointment({ checkoutSessionId, appointmentId, patientId, amountCents, currency }) {
+  if (!checkoutSessionId || !appointmentId || !patientId || !Number.isInteger(amountCents) || amountCents <= 0 || !currency) {
+    throw new Error('checkout_payment_link_missing_fields');
+  }
+  const lookup = () => dbQuery('buscar payment checkout confirmado', async (supabase) =>
+    supabase.from(T.PAYMENTS).select('id,appointment_id,patient_id,amount_cents,currency,metadata')
+      .eq('provider', 'stripe').eq('status', 'paid')
+      .filter('metadata->>checkout_session_id', 'eq', checkoutSessionId).limit(2)
+  );
+  const matches = await lookup();
+  if (matches?.length !== 1) throw new Error('checkout_payment_link_not_unique');
+  const row = matches[0];
+  if (row.amount_cents !== amountCents || row.currency !== currency.toUpperCase() || row.metadata?.channel !== 'whatsapp') {
+    throw new Error('checkout_payment_link_mismatch');
+  }
+  const linked = (item) => item?.appointment_id === appointmentId && item?.patient_id === patientId;
+  if (linked(row)) return row;
+  if (row.appointment_id !== null || row.patient_id !== null) throw new Error('checkout_payment_link_conflict');
+  const updated = await dbQuery('vincular payment checkout ao appointment', async (supabase) =>
+    supabase.from(T.PAYMENTS).update({ appointment_id: appointmentId, patient_id: patientId })
+      .eq('id', row.id).eq('provider', 'stripe').eq('status', 'paid')
+      .eq('amount_cents', amountCents).eq('currency', currency.toUpperCase())
+      .filter('metadata->>checkout_session_id', 'eq', checkoutSessionId)
+      .filter('metadata->>channel', 'eq', 'whatsapp')
+      .is('appointment_id', null).is('patient_id', null).select('*').maybeSingle()
+  );
+  if (updated) return updated;
+  const current = await lookup();
+  if (current?.length === 1 && linked(current[0])) return current[0];
+  throw new Error('checkout_payment_link_conflict');
+}
+
 module.exports = {
+  linkCheckoutPaymentToAppointment,
   deletePaymentEvent,
   findPaymentEventByProviderId,
   findPaymentByAppointment,
